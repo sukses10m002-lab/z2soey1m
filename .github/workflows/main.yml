@@ -1,0 +1,111 @@
+name: "soey1m"
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 */6 * * *'   # sesuaikan / hapus kalau mau manual saja
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      TARGET_FOLDERS: >-
+        z2-soey1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install google-api-python-client google-auth google-auth-httplib2
+          # tambahkan library yang dibutuhkan sm.py, contoh:
+          # pip install selenium undetected-chromedriver requests
+          # sudo apt-get update && sudo apt-get install -y google-chrome-stable
+
+      - name: Download target folders from SP
+        env:
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          SO_GET_ID: ${{ secrets.SO_GET_ID }}
+        run: |
+          python - <<'PY'
+          import os, json, io
+          from google.oauth2 import service_account
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaIoBaseDownload
+
+          sa = json.loads(os.environ["GCP_SA_KEY"])
+          creds = service_account.Credentials.from_service_account_info(
+              sa, scopes=["https://www.googleapis.com/auth/drive.readonly"]
+          )
+          drive = build("drive", "v3", credentials=creds)
+
+          sp_id = os.environ["SO_GET_ID"]
+          targets = [x.strip() for x in os.environ["TARGET_FOLDERS"].split(",") if x.strip()]
+          out_root = "SP"
+          os.makedirs(out_root, exist_ok=True)
+
+          def list_children(fid):
+              items, token = [], None
+              while True:
+                  res = drive.files().list(
+                      q=f"'{fid}' in parents and trashed=false",
+                      fields="nextPageToken, files(id, name, mimeType)",
+                      pageToken=token,
+                  ).execute()
+                  items += res.get("files", [])
+                  token = res.get("nextPageToken")
+                  if not token:
+                      break
+              return items
+
+          def download_folder(fid, path):
+              os.makedirs(path, exist_ok=True)
+              for f in list_children(fid):
+                  if f["mimeType"] == "application/vnd.google-apps.folder":
+                      download_folder(f["id"], os.path.join(path, f["name"]))
+                  else:
+                      req = drive.files().get_media(fileId=f["id"])
+                      fh = io.FileIO(os.path.join(path, f["name"]), "wb")
+                      dl = MediaIoBaseDownload(fh, req)
+                      done = False
+                      while not done:
+                          _, done = dl.next_chunk()
+                      fh.close()
+
+          # cari folder target di dalam SP
+          children = list_children(sp_id)
+          by_name = {c["name"]: c for c in children if c["mimeType"] == "application/vnd.google-apps.folder"}
+
+          found = []
+          for name in targets:
+              if name not in by_name:
+                  print(f"[WARN] Folder '{name}' tidak ditemukan di SP")
+                  continue
+              print(f"[INFO] Download folder '{name}' ...")
+              download_folder(by_name[name]["id"], os.path.join(out_root, name))
+              found.append(name)
+
+          print("Folder terunduh:", found)
+          PY
+
+      - name: Run sm.py in each akun folder
+        run: |
+          set -e
+          # loop tiap folder target yang sudah terunduh
+          for target in $(echo "$TARGET_FOLDERS" | tr ',' ' '); do
+            [ -d "SP/$target" ] || continue
+            echo "########## Folder: $target ##########"
+            # tiap subfolder di dalam target = akun (akun-1, akun-2, ...)
+            for akun_dir in "SP/$target"/*/; do
+              [ -f "${akun_dir}sm.py" ] || { echo "Skip $akun_dir (no sm.py)"; continue; }
+              echo "=== Run ${akun_dir}sm.py ==="
+              (cd "$akun_dir" && timeout 900 python sm.py) || echo "[FAIL] $akun_dir"
+            done
+          done

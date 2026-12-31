@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 1
+      # TIDAK pakai max-parallel -> semua job boleh running barengan
       matrix:
         folder:
           - z2-soey1
@@ -48,7 +48,22 @@ jobs:
         with:
           python-version: '3.11'
 
-      # STEP 1: Cek & Download Folder dari Drive TERLEBIH DAHULU (Hanya install google-api ringan)
+      # STEP 0: STAGGERED START -> job ke-N tunggu (N-1) * DELAY detik
+      # Semua job tetap akhirnya jalan barengan, cuma start-nya bergiliran dari atas.
+      - name: Staggered start delay for ${{ matrix.folder }}
+        env:
+          DELAY_SECONDS: '5'          # <-- ubah sesuai selera (detik antar-start)
+          FOLDER: ${{ matrix.folder }}
+        run: |
+          # Ambil angka dari nama folder: z2-soey7 -> 7
+          idx=$(echo "$FOLDER" | grep -oE '[0-9]+$')
+          wait=$(( (idx - 1) * DELAY_SECONDS ))
+          echo "[STAGGER] $FOLDER (index=$idx) -> tunggu ${wait}s sebelum mulai"
+          if [ "$wait" -gt 0 ]; then
+            sleep "$wait"
+          fi
+
+      # STEP 1: Cek & Download Folder dari Drive
       - name: Check & Download folder ${{ matrix.folder }} from SF
         id: check_download
         env:
@@ -125,7 +140,6 @@ jobs:
           children = list_children(sp_id)
           by_name = {c["name"]: c for c in children if c["mimeType"] == "application/vnd.google-apps.folder"}
 
-          # JIKA FOLDER BELUM ADA / KOSONG: SKIP DENGAN AMAN TANPA ERROR (EXIT 0)!
           if target not in by_name:
               print(f"[INFO] Folder '{target}' belum ada di SF. Skip job secara sukses!")
               with open(os.environ['GITHUB_OUTPUT'], 'a') as f_out:
@@ -135,7 +149,6 @@ jobs:
           print(f"[INFO] Download folder '{target}' ...")
           download_folder(by_name[target]["id"], os.path.join(out_root, target))
 
-          # Cek apakah ada file sm.py di dalam folder
           has_sm = False
           for r, d, files in os.walk(os.path.join(out_root, target)):
               if "sm.py" in files:
@@ -151,7 +164,7 @@ jobs:
                   print(f"[INFO] Folder '{target}' kosong (tidak ada sm.py). Skip!")
           PY
 
-      # STEP 2: HANYA Install Chrome & Selenium jika folder terbukti ADA ISINYA (has_accounts == 'true')
+      # STEP 2: Install Chrome & Selenium
       - name: Install dependencies & Chrome (Only if folder has accounts)
         if: steps.check_download.outputs.has_accounts == 'true'
         run: |
@@ -159,7 +172,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y google-chrome-stable
 
-      # STEP 3: Run sm.py (Parallel Execution) HANYA jika folder ADA ISINYA
+      # STEP 3: Run sm.py (Parallel Execution di dalam folder, tetap seperti aslinya)
       - name: Run sm.py for ${{ matrix.folder }} (Parallel Execution)
         if: steps.check_download.outputs.has_accounts == 'true'
         run: |

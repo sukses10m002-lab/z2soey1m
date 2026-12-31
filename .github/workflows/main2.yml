@@ -13,32 +13,6 @@ jobs:
   run-bot:
     runs-on: ubuntu-latest
     timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      # TIDAK pakai max-parallel -> semua job boleh running barengan
-      matrix:
-        folder:
-          - z2-soey1
-          - z2-soey2
-          - z2-soey3
-          - z2-soey4
-          - z2-soey5
-          - z2-soey6
-          - z2-soey7
-          - z2-soey8
-          - z2-soey9
-          - z2-soey10
-          - z2-soey11
-          - z2-soey12
-          - z2-soey13
-          - z2-soey14
-          - z2-soey15
-          - z2-soey16
-          - z2-soey17
-          - z2-soey18
-          - z2-soey19
-          - z2-soey20
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -48,31 +22,32 @@ jobs:
         with:
           python-version: '3.11'
 
-      # STEP 0: STAGGERED START -> job ke-N tunggu (N-1) * DELAY detik
-      # Semua job tetap akhirnya jalan barengan, cuma start-nya bergiliran dari atas.
-      - name: Staggered start delay for ${{ matrix.folder }}
-        env:
-          DELAY_SECONDS: '5'          # <-- ubah sesuai selera (detik antar-start)
-          FOLDER: ${{ matrix.folder }}
-        run: |
-          # Ambil angka dari nama folder: z2-soey7 -> 7
-          idx=$(echo "$FOLDER" | grep -oE '[0-9]+$')
-          wait=$(( (idx - 1) * DELAY_SECONDS ))
-          echo "[STAGGER] $FOLDER (index=$idx) -> tunggu ${wait}s sebelum mulai"
-          if [ "$wait" -gt 0 ]; then
-            sleep "$wait"
-          fi
-
-      # STEP 1: Cek & Download Folder dari Drive
-      - name: Check & Download folder ${{ matrix.folder }} from SF
-        id: check_download
+      - name: Run all folders staggered from top
         env:
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
           SP_FOLD_ID: ${{ secrets.SP_FOLD_ID }}
-          TARGET_FOLDER: ${{ matrix.folder }}
+          DELAY_SECONDS: '5'
         run: |
-          pip install -q google-api-python-client google-auth google-auth-httplib2
-          python - <<'PY'
+          FOLDERS=(
+            z2-soey1 z2-soey2 z2-soey3 z2-soey4 z2-soey5
+            z2-soey6 z2-soey7 z2-soey8 z2-soey9 z2-soey10
+            z2-soey11 z2-soey12 z2-soey13 z2-soey14 z2-soey15
+            z2-soey16 z2-soey17 z2-soey18 z2-soey19 z2-soey20
+          )
+
+          PIDS=""
+          IDX=0
+          for folder in "${FOLDERS[@]}"; do
+            IDX=$((IDX + 1))
+            wait=$(( (IDX - 1) * DELAY_SECONDS ))
+            echo "[STAGGER] $folder (index=$IDX) -> tunggu ${wait}s lalu start"
+            if [ "$wait" -gt 0 ]; then
+              sleep "$wait"
+            fi
+
+            (
+              pip install -q google-api-python-client google-auth google-auth-httplib2
+              TARGET_FOLDER="$folder" python - <<'PY'
           import os, json, io, sys, time
           from google.oauth2 import service_account
           from googleapiclient.discovery import build
@@ -141,52 +116,38 @@ jobs:
           by_name = {c["name"]: c for c in children if c["mimeType"] == "application/vnd.google-apps.folder"}
 
           if target not in by_name:
-              print(f"[INFO] Folder '{target}' belum ada di SF. Skip job secara sukses!")
-              with open(os.environ['GITHUB_OUTPUT'], 'a') as f_out:
-                  f_out.write("has_accounts=false\n")
+              print(f"[INFO] Folder '{target}' belum ada di SF. Skip.")
               sys.exit(0)
 
-          print(f"[INFO] Download folder '{target}' ...")
           download_folder(by_name[target]["id"], os.path.join(out_root, target))
-
-          has_sm = False
-          for r, d, files in os.walk(os.path.join(out_root, target)):
-              if "sm.py" in files:
-                  has_sm = True
-                  break
-
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as f_out:
-              if has_sm:
-                  f_out.write("has_accounts=true\n")
-                  print("Selesai download & ditemukan sm.py:", target)
-              else:
-                  f_out.write("has_accounts=false\n")
-                  print(f"[INFO] Folder '{target}' kosong (tidak ada sm.py). Skip!")
+          print(f"[INFO] Download selesai: {target}")
           PY
 
-      # STEP 2: Install Chrome & Selenium
-      - name: Install dependencies & Chrome (Only if folder has accounts)
-        if: steps.check_download.outputs.has_accounts == 'true'
-        run: |
-          pip install -q requests selenium selenium-stealth colorama certifi urllib3
-          sudo apt-get update
-          sudo apt-get install -y google-chrome-stable
-
-      # STEP 3: Run sm.py (Parallel Execution di dalam folder, tetap seperti aslinya)
-      - name: Run sm.py for ${{ matrix.folder }} (Parallel Execution)
-        if: steps.check_download.outputs.has_accounts == 'true'
-        run: |
-          cd "SF/${{ matrix.folder }}"
-
-          PIDS=""
-          for d in */; do
-            if [ -f "$d/sm.py" ]; then
-              acc_name="${d%/}"
-              (cd "$d" && python -u sm.py 2>&1 | sed -u "s/^/[$acc_name] /" || true) &
-              PIDS="$PIDS $!"
-              sleep 1.5
-            fi
+              if find "SF/$folder" -name "sm.py" | grep -q sm.py; then
+                pip install -q requests selenium selenium-stealth colorama certifi urllib3
+                sudo apt-get update -qq
+                sudo apt-get install -y google-chrome-stable >/dev/null 2>&1
+                cd "SF/$folder"
+                PIDS2=""
+                for d in */; do
+                  if [ -f "$d/sm.py" ]; then
+                    acc_name="${d%/}"
+                    (cd "$d" && python -u sm.py 2>&1 | sed -u "s/^/[$acc_name] /" || true) &
+                    PIDS2="$PIDS2 $!"
+                    sleep 1.5
+                  fi
+                done
+                for pid in $PIDS2; do
+                  wait $pid 2>/dev/null || true
+                done
+                cd - >/dev/null
+              else
+                echo "[INFO] Tidak ada sm.py di $folder, skip."
+              fi
+            ) &
+            PIDS="$PIDS $!"
           done
+
           for pid in $PIDS; do
             wait $pid 2>/dev/null || true
           done

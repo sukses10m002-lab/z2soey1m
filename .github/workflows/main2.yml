@@ -1,0 +1,178 @@
+name: "soey2m"
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 */6 * * *'
+
+concurrency:
+  group: run-bot-soey2m
+  cancel-in-progress: false
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        folder:
+          - z2-soey1
+          - z2-soey2
+          - z2-soey3
+          - z2-soey4
+          - z2-soey5
+          - z2-soey6
+          - z2-soey7
+          - z2-soey8
+          - z2-soey9
+          - z2-soey10
+          - z2-soey11
+          - z2-soey12
+          - z2-soey13
+          - z2-soey14
+          - z2-soey15
+          - z2-soey16
+          - z2-soey17
+          - z2-soey18
+          - z2-soey19
+          - z2-soey20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python for Drive API
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      # STEP 1: Cek & Download Folder dari Drive TERLEBIH DAHULU (Hanya install google-api ringan)
+      - name: Check & Download folder ${{ matrix.folder }} from SF
+        id: check_download
+        env:
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          SP_FOLD_ID: ${{ secrets.SP_FOLD_ID }}
+          TARGET_FOLDER: ${{ matrix.folder }}
+        run: |
+          pip install -q google-api-python-client google-auth google-auth-httplib2
+          python - <<'PY'
+          import os, json, io, sys, time
+          from google.oauth2 import service_account
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaIoBaseDownload
+          from googleapiclient.errors import HttpError
+
+          sa = json.loads(os.environ["GCP_SA_KEY"])
+          creds = service_account.Credentials.from_service_account_info(
+              sa, scopes=["https://www.googleapis.com/auth/drive.readonly"]
+          )
+          drive = build("drive", "v3", credentials=creds)
+
+          sp_id = os.environ["SP_FOLD_ID"]
+          target = os.environ["TARGET_FOLDER"].strip()
+          out_root = "SF"
+          os.makedirs(os.path.join(out_root, target), exist_ok=True)
+
+          def list_children(fid):
+              for attempt in range(10):
+                  try:
+                      items, token = [], None
+                      while True:
+                          res = drive.files().list(
+                              q=f"'{fid}' in parents and trashed=false",
+                              fields="nextPageToken, files(id, name, mimeType)",
+                              pageToken=token,
+                          ).execute()
+                          items += res.get("files", [])
+                          token = res.get("nextPageToken")
+                          if not token:
+                              break
+                      return items
+                  except HttpError as err:
+                      if err.resp.status in [403, 429, 500, 503]:
+                          time.sleep(3 * (attempt + 1))
+                      else:
+                          raise
+              return []
+
+          def download_file(fid, path):
+              for attempt in range(10):
+                  try:
+                      req = drive.files().get_media(fileId=fid)
+                      fh = io.FileIO(path, "wb")
+                      dl = MediaIoBaseDownload(fh, req)
+                      done = False
+                      while not done:
+                          _, done = dl.next_chunk()
+                      fh.close()
+                      return
+                  except HttpError as err:
+                      if err.resp.status in [403, 429, 500, 503]:
+                          time.sleep(3 * (attempt + 1))
+                      else:
+                          raise
+
+          def download_folder(fid, path):
+              os.makedirs(path, exist_ok=True)
+              for f in list_children(fid):
+                  if f["mimeType"] == "application/vnd.google-apps.folder":
+                      download_folder(f["id"], os.path.join(path, f["name"]))
+                  else:
+                      download_file(f["id"], os.path.join(path, f["name"]))
+
+          children = list_children(sp_id)
+          by_name = {c["name"]: c for c in children if c["mimeType"] == "application/vnd.google-apps.folder"}
+
+          # JIKA FOLDER BELUM ADA / KOSONG: SKIP DENGAN AMAN TANPA ERROR (EXIT 0)!
+          if target not in by_name:
+              print(f"[INFO] Folder '{target}' belum ada di SF. Skip job secara sukses!")
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as f_out:
+                  f_out.write("has_accounts=false\n")
+              sys.exit(0)
+
+          print(f"[INFO] Download folder '{target}' ...")
+          download_folder(by_name[target]["id"], os.path.join(out_root, target))
+
+          # Cek apakah ada file sm.py di dalam folder
+          has_sm = False
+          for r, d, files in os.walk(os.path.join(out_root, target)):
+              if "sm.py" in files:
+                  has_sm = True
+                  break
+
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f_out:
+              if has_sm:
+                  f_out.write("has_accounts=true\n")
+                  print("Selesai download & ditemukan sm.py:", target)
+              else:
+                  f_out.write("has_accounts=false\n")
+                  print(f"[INFO] Folder '{target}' kosong (tidak ada sm.py). Skip!")
+          PY
+
+      # STEP 2: HANYA Install Chrome & Selenium jika folder terbukti ADA ISINYA (has_accounts == 'true')
+      - name: Install dependencies & Chrome (Only if folder has accounts)
+        if: steps.check_download.outputs.has_accounts == 'true'
+        run: |
+          pip install -q requests selenium selenium-stealth colorama certifi urllib3
+          sudo apt-get update
+          sudo apt-get install -y google-chrome-stable
+
+      # STEP 3: Run sm.py (Parallel Execution) HANYA jika folder ADA ISINYA
+      - name: Run sm.py for ${{ matrix.folder }} (Parallel Execution)
+        if: steps.check_download.outputs.has_accounts == 'true'
+        run: |
+          cd "SF/${{ matrix.folder }}"
+
+          PIDS=""
+          for d in */; do
+            if [ -f "$d/sm.py" ]; then
+              acc_name="${d%/}"
+              (cd "$d" && python -u sm.py 2>&1 | sed -u "s/^/[$acc_name] /" || true) &
+              PIDS="$PIDS $!"
+              sleep 1.5
+            fi
+          done
+          for pid in $PIDS; do
+            wait $pid 2>/dev/null || true
+          done

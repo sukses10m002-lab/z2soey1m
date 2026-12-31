@@ -15,6 +15,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         folder:
           - z2-soey1

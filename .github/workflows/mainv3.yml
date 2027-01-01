@@ -1,12 +1,10 @@
-name: "soey2m"
+name: "soeyv3"
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '0 */6 * * *'
 
 concurrency:
-  group: run-bot-soey2m
+  group: run-bot-soeyv3
   cancel-in-progress: false
 
 jobs:
